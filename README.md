@@ -34,11 +34,22 @@ Start the flash state and report the selected target slot:
 python flasher.py start-flash --board-id 1 --image-version 42
 ```
 
-This sends an extended CAN data frame on `0x19010000 + board_id` with DLC 4:
-the required 32-bit image version in little endian byte order. The bootloader
+Both `start-flash` and `flash` first send a zero-length extended reset frame on
+`0xA00000 | (board_id << 8)` (`0xA00300` for board ID 3), then wait 100 ms.
+They send start-flash requests repeatedly, waiting up to 50 ms (or `--timeout`,
+if shorter) between requests, for up to one second. A valid start-flash reply
+stops the retries and lets flashing continue. If no reply arrives during the
+burst, the tool stops sending requests and waits up to `--timeout` more seconds
+(default 1) for the reply: the bootloader erases the target slot before replying.
+If this wait also expires, the command ends with an error before any image data
+is sent.
+
+Each start-flash request is an extended CAN data frame on
+`0x19010000 + board_id` with DLC 4: the required 32-bit image version in
+little endian byte order. The bootloader
 saves it as `image_version` for the selected slot in the metadata record.
 The board replies on `0x19000000 + board_id` with its ID and selected slot
-(`0` = A, `1` = B), then enters `FLASHING`.
+(`0` = A, `1` = B) after erasing that slot, then enters `FLASHING`.
 
 Write the inactive bank selected by the bootloader. Supply both bank images
 because the tool does not know which slot is inactive until the device replies;
@@ -65,6 +76,6 @@ the bootloader. Each binary must be linked for the slot address returned by
 
 Select another PCAN channel, bitrate, or reply timeout with `--channel`,
 `--bitrate`, and `--timeout`. Defaults are `PCAN_USBBUS1`, 500000 bits/s, and
-10 seconds per command to allow time for slot erase. The script sends standard
-bootloader extended CAN data frames and waits for each response before sending
-the next command.
+1 second for replies outside the one-second start-flash retry window.
+The script uses extended CAN data frames and waits for each response before
+sending the next command, retrying start-flash as described above.

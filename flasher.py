@@ -23,9 +23,13 @@ CAN_START_FLASH_ID = 0x19010000
 CAN_DATA_ID = 0x19020000
 CAN_FINISH_ID = 0x19030000
 CAN_REPLY_BASE = 0x19000000
+CAN_RESET_ID = 0xA00000
 BOARD_COUNT = 32
 WORD_COUNT = 19
 MAX_IMAGE_SIZE = 0x40000
+RESET_DELAY = 0.1
+START_FLASH_WINDOW = 1.0
+START_FLASH_INTERVAL = 0.05
 
 STATUS_OK = 0
 STATUS_NO_RECORD = 1
@@ -58,6 +62,10 @@ WORD_NAMES = (
 
 class ToolError(Exception):
     """A user-facing PCAN or protocol error."""
+
+
+class ReplyTimeout(ToolError):
+    """No matching CAN reply arrived before the deadline."""
 
 
 def load_can_module():
@@ -103,7 +111,7 @@ def receive_reply(bus, expected_id: int, timeout: float):
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise ToolError(
+            raise ReplyTimeout(
                 f"Timed out waiting for reply on extended ID 0x{expected_id:08X}. "
                 "Check the board ID, CAN bitrate, wiring, and that the "
                 "configuration firmware is running."
@@ -202,8 +210,40 @@ def set_board_id(bus, current_id: int, requested_id: int, timeout: float) -> Non
 def start_flash(bus, board_id: int, image_version: int, timeout: float) -> int:
     command_id = CAN_START_FLASH_ID + board_id
     reply_id = CAN_REPLY_BASE + board_id
-    send_frame(bus, command_id, struct.pack("<I", image_version))
-    reply = receive_reply(bus, reply_id, timeout)
+    send_frame(bus, CAN_RESET_ID | (board_id << 8), b"")
+    time.sleep(RESET_DELAY)
+
+    deadline = time.monotonic() + START_FLASH_WINDOW
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            # Slot erase happens before the bootloader sends its start reply.
+            # Stop retrying after the burst, but allow the normal reply timeout.
+            print(
+                f"Waiting up to {timeout:g}s for device {board_id} "
+                "to finish slot erase and reply...",
+                file=sys.stderr,
+            )
+            try:
+                reply = receive_reply(bus, reply_id, timeout)
+            except ReplyTimeout as exc:
+                raise ReplyTimeout(
+                    f"No start-flash reply from device {board_id} after reset, "
+                    f"{START_FLASH_WINDOW:g}s of requests, and {timeout:g}s "
+                    "waiting for slot erase."
+                ) from exc
+            break
+        send_frame(bus, command_id, struct.pack("<I", image_version))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            continue
+        try:
+            reply = receive_reply(
+                bus, reply_id, min(timeout, START_FLASH_INTERVAL, remaining)
+            )
+            break
+        except ReplyTimeout:
+            continue
 
     if len(reply.data) != 8:
         raise ToolError(f"Start-flash reply has DLC {len(reply.data)}; expected 8.")
@@ -376,7 +416,7 @@ def add_connection_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--timeout",
         type=float,
-        default=10.0,
+        default=1.0,
         help="reply timeout in seconds for each command (default: %(default)s)",
     )
 
