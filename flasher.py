@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import Sequence
 
 
-CAN_BOOTLOADER_REQUEST_BASE = 0xC00000
-CAN_BOOTLOADER_REPLY_BASE = 0xC10000
+CAN_BOOTLOADER_REQUEST_BASE = 0xB00000
+CAN_BOOTLOADER_REPLY_BASE = 0xB10000
 CAN_CMD_START_FLASH = 0x01
 CAN_CMD_DATA = 0x02
 CAN_CMD_FINISH = 0x03
@@ -25,7 +25,7 @@ CAN_CMD_READ_RECORD = 0x04
 CAN_CMD_SET_BOARD_ID = 0x05
 CAN_CMD_READ_VERSION = 0x06
 CAN_RESET_ID = 0xA00000
-BOARD_COUNT = 32
+BOARD_COUNT = 256
 WORD_COUNT = 19
 MAX_IMAGE_SIZE = 0x40000
 RESET_DELAY = 0.1
@@ -35,6 +35,7 @@ START_FLASH_INTERVAL = 0.05
 STATUS_OK = 0
 STATUS_NO_RECORD = 1
 STATUS_BAD_REQUEST = 2
+STATUS_SET_ID_BAD_REQUEST = 1
 STATUS_SET_ID_FILTER_FAILED = 2
 STATUS_SET_ID_WRITE_FAILED = 3
 
@@ -206,7 +207,7 @@ def set_board_id(bus, current_id: int, requested_id: int, timeout: float) -> Non
                 f"Device reported success but effective ID is {effective_id}."
             )
         print(f"Board ID changed from {old_id} to {effective_id} and saved.")
-    elif status == STATUS_BAD_REQUEST:
+    elif status == STATUS_SET_ID_BAD_REQUEST:
         raise ToolError("Device rejected the requested board ID.")
     elif status == STATUS_SET_ID_FILTER_FAILED:
         raise ToolError("Device could not configure the CAN filter for that ID.")
@@ -394,8 +395,20 @@ def board_id_arg(value: str) -> int:
     except ValueError as exc:
         raise argparse.ArgumentTypeError("board ID must be an integer") from exc
     if not 0 <= board_id < BOARD_COUNT:
-        raise argparse.ArgumentTypeError("board ID must be from 0 through 31")
+        raise argparse.ArgumentTypeError("board ID must be from 0 through 255")
     return board_id
+
+
+def prompt_board_id(current_id: int) -> int:
+    while True:
+        try:
+            value = input(f"New board ID for board {current_id} (0-255): ").strip()
+        except (EOFError, KeyboardInterrupt) as exc:
+            raise ToolError("Board ID change canceled.") from exc
+        try:
+            return board_id_arg(value)
+        except argparse.ArgumentTypeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
 
 
 def image_version_arg(value: str) -> int:
@@ -456,7 +469,8 @@ def make_parser() -> argparse.ArgumentParser:
     set_parser = commands.add_parser("set-board-id", help="save a new board ID")
     set_parser.add_argument("--board-id", required=True, type=board_id_arg,
                             help="current ID used to address the device")
-    set_parser.add_argument("--new-board-id", required=True, type=board_id_arg)
+    set_parser.add_argument("--new-board-id", type=board_id_arg,
+                            help="new ID to save (prompts if omitted)")
     add_connection_options(set_parser)
 
     start_parser = commands.add_parser(
@@ -492,6 +506,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--bitrate must be greater than zero")
 
     try:
+        if args.command == "set-board-id" and args.new_board_id is None:
+            args.new_board_id = prompt_board_id(args.board_id)
         bus = open_bus(args)
         try:
             if args.command == "read":
