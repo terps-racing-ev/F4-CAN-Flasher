@@ -8,6 +8,26 @@ from unittest.mock import Mock, call, patch
 import flasher
 
 
+class BoardIdTests(unittest.TestCase):
+    def test_set_board_id_uses_current_id_for_command_and_reply(self):
+        for current_id, request_id, reply_id in (
+            (0, 0xC00005, 0xC10005),
+            (3, 0xC00305, 0xC10305),
+        ):
+            reply = type("Reply", (), {
+                "data": struct.pack("<BBIB", 0, current_id, 7, 7)
+            })()
+            with self.subTest(current_id=current_id), patch.object(
+                flasher, "send_frame"
+            ) as send, patch.object(
+                flasher, "receive_reply", return_value=reply
+            ) as receive, patch("builtins.print"):
+                flasher.set_board_id(None, current_id, 7, 1.0)
+
+            send.assert_called_once_with(None, request_id, b"\x07\x00\x00\x00")
+            receive.assert_called_once_with(None, reply_id, 1.0)
+
+
 class StartFlashTests(unittest.TestCase):
     def setUp(self):
         self.now = 0.0
@@ -40,8 +60,8 @@ class StartFlashTests(unittest.TestCase):
         self.assertEqual(events.mock_calls, [
             call.send(None, 0xA00300, b""),
             call.sleep(0.1),
-            call.send(None, flasher.CAN_START_FLASH_ID + 3, b"\x78\x56\x34\x12"),
-            call.receive(None, flasher.CAN_REPLY_BASE + 3, 0.05),
+            call.send(None, 0xC00301, b"\x78\x56\x34\x12"),
+            call.receive(None, 0xC10301, 0.05),
         ])
 
     def test_start_flash_retries_timeouts_until_reply(self):
@@ -64,10 +84,10 @@ class StartFlashTests(unittest.TestCase):
                 self.assertEqual(flasher.start_flash(None, 3, 42, 1.0), 1)
 
             self.assertEqual(send.call_args_list, [call(None, 0xA00300, b"")] + [
-                call(None, flasher.CAN_START_FLASH_ID + 3, struct.pack("<I", 42))
+                call(None, 0xC00301, struct.pack("<I", 42))
             ] * (timeouts + 1))
             self.assertEqual(receive.call_args_list, [
-                call(None, flasher.CAN_REPLY_BASE + 3, 0.05)
+                call(None, 0xC10301, 0.05)
             ] * (timeouts + 1))
 
     def test_start_flash_detects_reply_after_slow_slot_erase(self):
@@ -75,7 +95,7 @@ class StartFlashTests(unittest.TestCase):
         reply = Mock(
             data=struct.pack("<II", 3, 1),
             is_extended_id=True,
-            arbitration_id=flasher.CAN_REPLY_BASE + 3,
+            arbitration_id=0xC10301,
         )
 
         def recv(timeout):
@@ -115,7 +135,7 @@ class StartFlashTests(unittest.TestCase):
             self.assertGreaterEqual(receive.call_count, 20)
             self.assertEqual(send.call_count, receive.call_count)
             self.assertEqual(receive.call_args_list[-1], call(
-                None, flasher.CAN_REPLY_BASE + 3, timeout
+                None, 0xC10301, timeout
             ))
             for args in receive.call_args_list[:-1]:
                 self.assertGreater(args.args[2], 0)
@@ -162,7 +182,7 @@ class StartFlashTests(unittest.TestCase):
     def test_receive_reply_timeout_is_retryable(self):
         with patch.object(flasher.time, "monotonic", side_effect=[0.0, 1.0]):
             with self.assertRaises(flasher.ReplyTimeout):
-                flasher.receive_reply(None, flasher.CAN_REPLY_BASE + 3, 1.0)
+                flasher.receive_reply(None, 0xC10301, 1.0)
 
     def test_version_required_for_both_flash_commands(self):
         parser = flasher.make_parser()

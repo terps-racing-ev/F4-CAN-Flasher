@@ -1,5 +1,10 @@
 # Bootloader config CLI
 
+Bootloader requests use extended CAN IDs of the form `0xC0BBCC` and replies
+use `0xC1BBCC`. `BB` is the board ID, and `CC` is the command byte.
+Set-board-ID requests use `0xC0BB05` and receive a reply on `0xC1BB05`
+with the original board ID in `BB`.
+
 Install `python-can` and the PEAK PCAN Basic driver:
 
 ```powershell
@@ -18,8 +23,8 @@ Read only the bootloader version:
 python flasher.py version --board-id 1
 ```
 
-This sends a zero-length extended CAN data frame on `0x19060000 + board_id`.
-The bootloader replies on `0x19000000 + board_id` with the version as a
+This sends a zero-length extended CAN data frame on `0xC0BB06`.
+The bootloader replies on `0xC1BB06` with the version as a
 32-bit little endian value.
 
 Set a device's board ID (the `--board-id` value is its current ID):
@@ -45,10 +50,10 @@ If this wait also expires, the command ends with an error before any image data
 is sent.
 
 Each start-flash request is an extended CAN data frame on
-`0x19010000 + board_id` with DLC 4: the required 32-bit image version in
+`0xC0BB01` with DLC 4: the required 32-bit image version in
 little endian byte order. The bootloader
 saves it as `image_version` for the selected slot in the metadata record.
-The board replies on `0x19000000 + board_id` with its ID and selected slot
+The board replies on `0xC1BB01` with its ID and selected slot
 (`0` = A, `1` = B) after erasing that slot, then enters `FLASHING`.
 
 Write the inactive bank selected by the bootloader. Supply both bank images

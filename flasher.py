@@ -16,13 +16,14 @@ from pathlib import Path
 from typing import Sequence
 
 
-CAN_READ_RECORD_ID = 0x19040000
-CAN_SET_BOARD_ID_ID = 0x19050000
-CAN_READ_VERSION_ID = 0x19060000
-CAN_START_FLASH_ID = 0x19010000
-CAN_DATA_ID = 0x19020000
-CAN_FINISH_ID = 0x19030000
-CAN_REPLY_BASE = 0x19000000
+CAN_BOOTLOADER_REQUEST_BASE = 0xC00000
+CAN_BOOTLOADER_REPLY_BASE = 0xC10000
+CAN_CMD_START_FLASH = 0x01
+CAN_CMD_DATA = 0x02
+CAN_CMD_FINISH = 0x03
+CAN_CMD_READ_RECORD = 0x04
+CAN_CMD_SET_BOARD_ID = 0x05
+CAN_CMD_READ_VERSION = 0x06
 CAN_RESET_ID = 0xA00000
 BOARD_COUNT = 32
 WORD_COUNT = 19
@@ -93,6 +94,14 @@ def open_bus(args):
         ) from exc
 
 
+def bootloader_request_id(board_id: int, command: int) -> int:
+    return CAN_BOOTLOADER_REQUEST_BASE | (board_id << 8) | command
+
+
+def bootloader_reply_id(request_id: int) -> int:
+    return CAN_BOOTLOADER_REPLY_BASE | (request_id & 0xFFFF)
+
+
 def send_frame(bus, arbitration_id: int, payload: bytes) -> None:
     can = load_can_module()
     message = can.Message(
@@ -127,8 +136,8 @@ def receive_reply(bus, expected_id: int, timeout: float):
 
 
 def read_word(bus, board_id: int, index: int, timeout: float) -> tuple[int, int]:
-    command_id = CAN_READ_RECORD_ID + board_id
-    reply_id = CAN_REPLY_BASE + board_id
+    command_id = bootloader_request_id(board_id, CAN_CMD_READ_RECORD)
+    reply_id = bootloader_reply_id(command_id)
     send_frame(bus, command_id, bytes((index,)))
     reply = receive_reply(bus, reply_id, timeout)
 
@@ -164,8 +173,8 @@ def read_record(bus, board_id: int, timeout: float) -> None:
 
 
 def read_bootloader_version(bus, board_id: int, timeout: float) -> int:
-    command_id = CAN_READ_VERSION_ID + board_id
-    reply_id = CAN_REPLY_BASE + board_id
+    command_id = bootloader_request_id(board_id, CAN_CMD_READ_VERSION)
+    reply_id = bootloader_reply_id(command_id)
     send_frame(bus, command_id, b"")
     reply = receive_reply(bus, reply_id, timeout)
 
@@ -176,8 +185,8 @@ def read_bootloader_version(bus, board_id: int, timeout: float) -> int:
 
 
 def set_board_id(bus, current_id: int, requested_id: int, timeout: float) -> None:
-    command_id = CAN_SET_BOARD_ID_ID + current_id
-    reply_id = CAN_REPLY_BASE + current_id
+    command_id = bootloader_request_id(current_id, CAN_CMD_SET_BOARD_ID)
+    reply_id = bootloader_reply_id(command_id)
     send_frame(bus, command_id, struct.pack("<I", requested_id))
     reply = receive_reply(bus, reply_id, timeout)
 
@@ -208,8 +217,8 @@ def set_board_id(bus, current_id: int, requested_id: int, timeout: float) -> Non
 
 
 def start_flash(bus, board_id: int, image_version: int, timeout: float) -> int:
-    command_id = CAN_START_FLASH_ID + board_id
-    reply_id = CAN_REPLY_BASE + board_id
+    command_id = bootloader_request_id(board_id, CAN_CMD_START_FLASH)
+    reply_id = bootloader_reply_id(command_id)
     send_frame(bus, CAN_RESET_ID | (board_id << 8), b"")
     time.sleep(RESET_DELAY)
 
@@ -262,10 +271,11 @@ def start_flash(bus, board_id: int, image_version: int, timeout: float) -> int:
 
 def finish_flash(bus, board_id: int, image_size: int, image_crc: int,
                  timeout: float) -> int:
-    reply_id = CAN_REPLY_BASE + board_id
+    command_id = bootloader_request_id(board_id, CAN_CMD_FINISH)
+    reply_id = bootloader_reply_id(command_id)
     send_frame(
         bus,
-        CAN_FINISH_ID + board_id,
+        command_id,
         struct.pack("<II", image_size, image_crc),
     )
     reply = receive_reply(bus, reply_id, timeout)
@@ -313,14 +323,15 @@ def load_image(image_path: Path) -> bytes:
 
 def write_started_flash(bus, board_id: int, image: bytes, slot: int,
                         timeout: float) -> None:
-    reply_id = CAN_REPLY_BASE + board_id
+    command_id = bootloader_request_id(board_id, CAN_CMD_DATA)
+    reply_id = bootloader_reply_id(command_id)
     expected_crc = zlib.crc32(image) & 0xFFFFFFFF
     transfer_started = time.monotonic()
     show_progress(0, len(image), transfer_started)
     try:
         for offset in range(0, len(image), 8):
             chunk = image[offset : offset + 8].ljust(8, b"\xFF")
-            send_frame(bus, CAN_DATA_ID + board_id, chunk)
+            send_frame(bus, command_id, chunk)
             reply = receive_reply(bus, reply_id, timeout)
             if len(reply.data) != 5:
                 raise ToolError(
